@@ -9,9 +9,14 @@ import SwiftUI
 
 @main
 struct MusicVisualizerApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
             ContentView()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            UIApplication.shared.isIdleTimerDisabled = (phase == .active)
         }
     }
 }

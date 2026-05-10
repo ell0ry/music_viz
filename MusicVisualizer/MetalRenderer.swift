@@ -5,6 +5,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue
     private let pulsePipeline: MTLRenderPipelineState
     private let spectrogramPipeline: MTLRenderPipelineState
+    private let pinkSpectrogramPipeline: MTLRenderPipelineState
+    private let geometricPipeline: MTLRenderPipelineState
+    private let firePipeline: MTLRenderPipelineState
     private var uniformBuffer: MTLBuffer
     private var binBuffer: MTLBuffer
     private let startTime: CFAbsoluteTime
@@ -26,26 +29,52 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         guard let library = metalDevice.makeDefaultLibrary(),
               let vertexFunc = library.makeFunction(name: "vertexShader"),
               let pulseFunc = library.makeFunction(name: "pulseFragment"),
-              let spectrogramFunc = library.makeFunction(name: "spectrogramFragment") else {
+              let spectrogramFunc = library.makeFunction(name: "spectrogramFragment"),
+              let pinkSpectrogramFunc = library.makeFunction(name: "pinkSpectrogramFragment"),
+              let geometricFunc = library.makeFunction(name: "geometricFragment"),
+              let fireFunc = library.makeFunction(name: "fireFragment") else {
             return nil
         }
+
+        let pixelFormat = MTLPixelFormat.bgra8Unorm
 
         let pulseDesc = MTLRenderPipelineDescriptor()
         pulseDesc.vertexFunction = vertexFunc
         pulseDesc.fragmentFunction = pulseFunc
-        pulseDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        pulseDesc.colorAttachments[0].pixelFormat = pixelFormat
 
         let spectrogramDesc = MTLRenderPipelineDescriptor()
         spectrogramDesc.vertexFunction = vertexFunc
         spectrogramDesc.fragmentFunction = spectrogramFunc
-        spectrogramDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        spectrogramDesc.colorAttachments[0].pixelFormat = pixelFormat
+
+        let pinkSpectrogramDesc = MTLRenderPipelineDescriptor()
+        pinkSpectrogramDesc.vertexFunction = vertexFunc
+        pinkSpectrogramDesc.fragmentFunction = pinkSpectrogramFunc
+        pinkSpectrogramDesc.colorAttachments[0].pixelFormat = pixelFormat
+
+        let geometricDesc = MTLRenderPipelineDescriptor()
+        geometricDesc.vertexFunction = vertexFunc
+        geometricDesc.fragmentFunction = geometricFunc
+        geometricDesc.colorAttachments[0].pixelFormat = pixelFormat
+
+        let fireDesc = MTLRenderPipelineDescriptor()
+        fireDesc.vertexFunction = vertexFunc
+        fireDesc.fragmentFunction = fireFunc
+        fireDesc.colorAttachments[0].pixelFormat = pixelFormat
 
         guard let pulsePipe = try? metalDevice.makeRenderPipelineState(descriptor: pulseDesc),
-              let spectrogramPipe = try? metalDevice.makeRenderPipelineState(descriptor: spectrogramDesc) else {
+              let spectrogramPipe = try? metalDevice.makeRenderPipelineState(descriptor: spectrogramDesc),
+              let pinkSpectrogramPipe = try? metalDevice.makeRenderPipelineState(descriptor: pinkSpectrogramDesc),
+              let geometricPipe = try? metalDevice.makeRenderPipelineState(descriptor: geometricDesc),
+              let firePipe = try? metalDevice.makeRenderPipelineState(descriptor: fireDesc) else {
             return nil
         }
         self.pulsePipeline = pulsePipe
         self.spectrogramPipeline = spectrogramPipe
+        self.pinkSpectrogramPipeline = pinkSpectrogramPipe
+        self.geometricPipeline = geometricPipe
+        self.firePipeline = firePipe
 
         guard let uniformBuf = metalDevice.makeBuffer(
             length: MemoryLayout<AudioUniforms>.stride,
@@ -95,12 +124,20 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         memcpy(uniformBuffer.contents(), &uniforms, MemoryLayout<AudioUniforms>.stride)
 
         let mode = visualizationMode
-        let pipeline = mode == 0 ? pulsePipeline : spectrogramPipeline
+        let pipeline: MTLRenderPipelineState
+        switch mode {
+        case 0: pipeline = pulsePipeline
+        case 1: pipeline = spectrogramPipeline
+        case 2: pipeline = pinkSpectrogramPipeline
+        case 3: pipeline = geometricPipeline
+        case 4: pipeline = firePipeline
+        default: pipeline = pulsePipeline
+        }
 
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBuffer(uniformBuffer, offset: 0, index: 0)
 
-        if mode == 1 {
+        if mode == 1 || mode == 2 {
             animatedBins.withUnsafeMutableBufferPointer { ptr in
                 memcpy(binBuffer.contents(), ptr.baseAddress!, spectrogramBinCount * MemoryLayout<Float>.stride)
             }

@@ -17,16 +17,20 @@ final class AudioCaptureManager {
 
     private let audioEngine = AVAudioEngine()
     private let fftProcessor = FFTProcessor()
+    private let fftQueue = DispatchQueue(label: "com.musicvisualizer.fft", qos: .userInteractive)
     let visualizerData = VisualizerData()
+    var onAudioBuffer: (@Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void)?
 
     private var isSessionConfigured = false
     private var inputObservation: NSKeyValueObservation?
     private var routeChangeObserver: Any?
+    private var interruptionObserver: Any?
 
     func start() {
         configureAudioSession()
         observeInputAvailability()
         observeRouteChanges()
+        observeInterruptions()
         attemptStartEngine()
 
         if connectionState == .disconnected {
@@ -55,7 +59,7 @@ final class AudioCaptureManager {
         guard !isSessionConfigured else { return }
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth])
             try session.setActive(true)
             isSessionConfigured = true
             diagnosticMessage = "Audio session configured"
@@ -102,6 +106,36 @@ final class AudioCaptureManager {
                     self.stop()
                     self.needsDevicePairing = true
                 default:
+                    self.diagnosticMessage = "Route changed (reason: \(reason ?? 0))"
+                    self.stopEngine()
+                    self.attemptStartEngine()
+                }
+            }
+        }
+    }
+
+    private func observeInterruptions() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let typeValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+
+                switch type {
+                case .began:
+                    self.diagnosticMessage = "Audio session interrupted"
+                    self.stopEngine()
+                    self.connectionState = .disconnected
+                case .ended:
+                    self.diagnosticMessage = "Interruption ended, restarting…"
+                    self.isSessionConfigured = false
+                    self.configureAudioSession()
+                    self.attemptStartEngine()
+                @unknown default:
                     break
                 }
             }
@@ -124,9 +158,6 @@ final class AudioCaptureManager {
 
         let inputNode = audioEngine.inputNode
 
-        // Enable voice processing first (required for Continuity Mic),
-        // then bypass it so we get unprocessed audio for visualization
-        inputNode.isVoiceProcessingEnabled = true
         inputNode.isVoiceProcessingBypassed = true
 
         let format = inputNode.inputFormat(forBus: 0)
@@ -138,10 +169,31 @@ final class AudioCaptureManager {
 
         let fftProcessor = self.fftProcessor
         let visualizerData = self.visualizerData
+        let fftQueue = self.fftQueue
 
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
-            let bands = fftProcessor.process(buffer: buffer)
-            visualizerData.bands = bands
+        let fftSize = 2048
+        let hop = 1024
+
+        let onAudioBuffer = self.onAudioBuffer
+
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, time in
+            guard let channelData = buffer.floatChannelData else { return }
+            let frameCount = Int(buffer.frameLength)
+            let samples = Array(UnsafeBufferPointer(start: channelData[0], count: frameCount))
+
+            fftQueue.async {
+                var offset = 0
+
+                samples.withUnsafeBufferPointer { ptr in
+                    while offset + fftSize <= frameCount {
+                        let (bands, bins) = fftProcessor.process(samples: ptr.baseAddress! + offset, count: fftSize)
+                        visualizerData.update(bands: bands, spectrumBins: bins)
+                        offset += hop
+                    }
+                }
+            }
+
+            onAudioBuffer?(buffer, time)
         }
 
         do {
@@ -156,9 +208,16 @@ final class AudioCaptureManager {
         }
     }
 
-    deinit {
+    func cleanup() {
+        stop()
         if let observer = routeChangeObserver {
             NotificationCenter.default.removeObserver(observer)
+            routeChangeObserver = nil
         }
+        if let observer = interruptionObserver {
+            NotificationCenter.default.removeObserver(observer)
+            interruptionObserver = nil
+        }
+        inputObservation = nil
     }
 }

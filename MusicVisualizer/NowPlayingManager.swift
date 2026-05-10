@@ -125,6 +125,7 @@ final class NowPlayingManager {
     }
 }
 
+nonisolated
 private struct CaptureState: @unchecked Sendable {
     var isCapturing = false
     var generator = SHSignatureGenerator()

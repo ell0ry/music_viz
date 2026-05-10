@@ -7,20 +7,10 @@ final class FFTProcessor: Sendable {
     private let log2n: vDSP_Length
     private let fftSetup: FFTSetup
     private let sampleRate: Float
-    private let bassAttack: Float = 0.8
-    private let bassDecay: Float = 0.15
-    private let midAttack: Float = 0.6
-    private let midDecay: Float = 0.2
-    private let highAttack: Float = 0.7
-    private let highDecay: Float = 0.25
-
     nonisolated(unsafe) private var window: [Float]
-    nonisolated(unsafe) private var prevBands = FrequencyBands()
     nonisolated(unsafe) private var bassAccumulator: Float = 0
-    nonisolated(unsafe) private var bassHitDecay: Float = 0
 
     private let binBoundaries: [Int]
-    nonisolated(unsafe) private var prevBins = [Float](repeating: 0, count: spectrogramBinCount)
 
     nonisolated(unsafe) private var signal: [Float]
     nonisolated(unsafe) private var realParts: [Float]
@@ -56,8 +46,8 @@ final class FFTProcessor: Sendable {
         vDSP_destroy_fftsetup(fftSetup)
     }
 
-    func process(samples: [Float]) -> (FrequencyBands, [Float]) {
-        let samplesToProcess = min(samples.count, fftSize)
+    func process(samples: UnsafePointer<Float>, count: Int) -> (FrequencyBands, [Float]) {
+        let samplesToProcess = min(count, fftSize)
 
         vDSP_vclr(&signal, 1, vDSP_Length(fftSize))
         memcpy(&signal, samples, samplesToProcess * MemoryLayout<Float>.size)
@@ -97,30 +87,17 @@ final class FFTProcessor: Sendable {
         var scale = 1.0 / Float(fftSize)
         vDSP_vsmul(magnitudes, 1, &scale, &magnitudes, 1, vDSP_Length(halfN))
 
-        let bands = extractBands()
+        var bands = extractBands()
         let bins = computeSpectrumBins()
-
-        let smoothed = FrequencyBands(
-            subBass: asymSmooth(prevBands.subBass, bands.subBass, attack: bassAttack, decay: bassDecay),
-            bass: asymSmooth(prevBands.bass, bands.bass, attack: bassAttack, decay: bassDecay),
-            mids: asymSmooth(prevBands.mids, bands.mids, attack: midAttack, decay: midDecay),
-            upperMids: asymSmooth(prevBands.upperMids, bands.upperMids, attack: highAttack, decay: highDecay),
-            highs: asymSmooth(prevBands.highs, bands.highs, attack: highAttack, decay: highDecay),
-            energy: asymSmooth(prevBands.energy, bands.energy, attack: 0.5, decay: 0.2)
-        )
 
         let currentBass = bands.subBass + bands.bass
         let bassRise = max(0, currentBass - bassAccumulator)
         bassAccumulator = asymSmooth(bassAccumulator, currentBass, attack: 0.6, decay: 0.1)
 
         let hitThreshold: Float = 0.15
-        let newHit = bassRise > hitThreshold ? min(bassRise * 3.0, 1.0) : 0.0
-        bassHitDecay = max(newHit, bassHitDecay * 0.85)
+        bands.bassHit = bassRise > hitThreshold ? min(bassRise * 3.0, 1.0) : 0.0
 
-        var result = smoothed
-        result.bassHit = bassHitDecay
-        prevBands = result
-        return (result, bins)
+        return (bands, bins)
     }
 
     private func computeSpectrumBins() -> [Float] {
@@ -141,12 +118,10 @@ final class FFTProcessor: Sendable {
                     avg = magPtr[lo]
                 }
 
-                let scaled = min(avg * gain, 1.0)
-                bins[i] = asymSmooth(prevBins[i], scaled, attack: 0.7, decay: 0.2)
+                bins[i] = min(avg * gain, 1.0)
             }
         }
 
-        prevBins = bins
         return bins
     }
 

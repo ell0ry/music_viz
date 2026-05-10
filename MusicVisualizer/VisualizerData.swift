@@ -3,7 +3,7 @@ import os
 import simd
 
 let spectrogramBinCount = 32
-let visualizationCount = 2
+let visualizationCount = 5
 
 struct FrequencyBands: @unchecked Sendable {
     var subBass: Float = 0
@@ -33,17 +33,22 @@ final class VisualizerData: @unchecked Sendable {
         var spectrumBins = [Float](repeating: 0, count: spectrogramBinCount)
     }
 
-    private let lock = OSAllocatedUnfairLock()
-    private var _snapshot = Snapshot()
+    private let lock = OSAllocatedUnfairLock(initialState: Snapshot())
 
     func update(bands: FrequencyBands, spectrumBins: [Float]) {
-        lock.withLock {
-            _snapshot.bands = bands
-            _snapshot.spectrumBins = spectrumBins
+        lock.withLock { state in
+            let pendingHit = state.bands.bassHit
+            state.bands = bands
+            state.bands.bassHit = max(pendingHit, bands.bassHit)
+            state.spectrumBins = spectrumBins
         }
     }
 
-    var snapshot: Snapshot {
-        lock.withLock { _snapshot }
+    func consumeSnapshot() -> Snapshot {
+        lock.withLock { state in
+            let snap = state
+            state.bands.bassHit = 0
+            return snap
+        }
     }
 }
